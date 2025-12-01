@@ -1,0 +1,124 @@
+#include <Servo.h>
+
+#define SENSOR_EMG A1
+#define SERVO_PIN  A4
+
+Servo servo1;
+
+// УГЛЫ СЕРВО (ПОД ТВОЙ МЕХАНИЗМ):
+const int angleOpen   = 0;   // положение "разжато"
+const int angleClosed = 90;  // положение "сжато"
+// ЕСЛИ КРУТИТСЯ НЕ В ТУ СТОРОНУ — ПОМЕНЯЙ МЕСТАМИ:
+// const int angleOpen   = 90;
+// const int angleClosed = 0;
+
+// СОСТОЯНИЯ
+enum State {
+  OPEN_READY,   // рука разжата, ждём нового напряжения
+  CLOSED_HOLD,  // рука сжата, держим 3 сек
+  OPEN_HOLD     // только что разжали, держим 5 сек и игнорируем EMG
+};
+
+State state = OPEN_READY;
+
+unsigned long stateStartTime = 0;
+unsigned long lastOpenTime   = 0;
+
+const unsigned long closedHoldTime = 3000; // 3 секунды сжато
+const unsigned long openHoldTime   = 5000; // 5 секунд разжато
+
+// КАЛИБРОВКА EMG
+int baseline  = 0;   // уровень в покое
+int threshold = 0;   // порог срабатывания
+const int thresholdDelta = 80; // насколько порог выше покоя (подберёшь при необходимости)
+
+void calibrateEMG() {
+  long sum = 0;
+  const int samples = 200;       // сколько измерений для калибровки
+
+  for (int i = 0; i < samples; i++) {
+    int val = analogRead(SENSOR_EMG);
+    sum += val;
+    delay(5);
+  }
+
+  baseline = sum / samples;
+  threshold = baseline + thresholdDelta;
+
+  Serial.print("Baseline = ");
+  Serial.print(baseline);
+  Serial.print("  Threshold = ");
+  Serial.println(threshold);
+}
+
+void setup() {
+  Serial.begin(115200);
+  servo1.attach(SERVO_PIN);
+
+  servo1.write(angleOpen);   // старт: рука разжата
+  delay(500);
+
+  calibrateEMG();            // калибровка по расслабленной мышце
+
+  state = OPEN_READY;
+  stateStartTime = millis();
+  lastOpenTime   = millis();
+}
+
+void loop() {
+  int emg = analogRead(SENSOR_EMG);  // 0..1023
+  unsigned long now = millis();
+
+  // Для отладки
+  Serial.print("EMG = ");
+  Serial.print(emg);
+  Serial.print("\tState = ");
+  Serial.println((int)state);
+
+  switch (state) {
+
+    case OPEN_READY:
+      // рука разжата, серво в открытом положении
+      servo1.write(angleOpen);
+
+      // ждём, пока рука побудет разжата хотя бы 5 секунд
+      if (now - lastOpenTime < openHoldTime) {
+        break; // рано реагировать на новый сигнал
+      }
+
+      // если EMG выше порога — считаем, что мышца напряглась -> сжимаем
+      if (emg > threshold) {
+        servo1.write(angleClosed);
+        state = CLOSED_HOLD;
+        stateStartTime = now;
+      }
+      break;
+
+    case CLOSED_HOLD:
+      // держим сжатие, серво в закрытом положении
+      servo1.write(angleClosed);
+
+      // ждём 3 секунды, игнорируя EMG
+      if (now - stateStartTime >= closedHoldTime) {
+        // разжимаем
+        servo1.write(angleOpen);
+        state = OPEN_HOLD;
+        stateStartTime = now;
+        lastOpenTime   = now;
+      }
+      break;
+
+    case OPEN_HOLD:
+      // только что разжали, держим 5 секунд, игнорируя EMG
+      servo1.write(angleOpen);
+
+      if (now - stateStartTime >= openHoldTime) {
+        // снова переходим к ожиданию нового напряжения
+        state = OPEN_READY;
+        stateStartTime = now;
+      }
+      break;
+  }
+
+  delay(10); // чуть замедляем цикл
+}
